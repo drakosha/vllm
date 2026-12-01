@@ -910,6 +910,7 @@ class DeepSeekV2FusedQkvAProjLinear(MergedColumnParallelLinear):
         # This kernel supports PDL and is optimized for low batch size.
         self._use_min_latency_gemm = (
             hasattr(self, "weight")
+            and not isinstance(self.weight, torch.nn.parameter.UninitializedParameter)
             and self.weight.dtype == torch.bfloat16
             and self.weight.shape[0] == 2112
             and self.weight.shape[1] == 7168
