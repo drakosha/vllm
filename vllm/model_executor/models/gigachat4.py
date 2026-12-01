@@ -178,11 +178,14 @@ class GigaChat4GatedDeltaNorm(nn.Module):
 class GigaChat4GatedDeltaNetAttention(QwenGatedDeltaNetAttention):
     def __init__(self, vllm_config: VllmConfig, prefix: str) -> None:
         config = vllm_config.model_config.hf_text_config
+        quant_config = vllm_config.quant_config
+        # GGUF stores Q/K/V and the output gate as separate row-packed weights.
+        use_gguf = quant_config is not None and quant_config.get_name() == "gguf"
         super().__init__(
             config=config,
             vllm_config=vllm_config,
             prefix=prefix,
-            gqa_interleaved_layout=True,
+            gqa_interleaved_layout=not use_gguf,
         )
         norm_eps = (
             getattr(config, "linear_attn_o_norm_eps", None) or config.rms_norm_eps
@@ -190,6 +193,14 @@ class GigaChat4GatedDeltaNetAttention(QwenGatedDeltaNetAttention):
         self.norm = GigaChat4GatedDeltaNorm(self.head_v_dim, norm_eps)
         self.gate_scale = config.linear_sigmoid_gate_scale
         self.output_mult = config.linear_attn_output_mult
+
+    def _aiter_fused_gdn_decode_unsupported_reason(
+        self, vllm_config: VllmConfig
+    ) -> str:
+        return "AITER fused decode bypasses GigaChat4's gated output projection"
+
+    def _fused_gdn_decode_unsupported_reason(self, vllm_config: VllmConfig) -> str:
+        return "fused CUDA decode bypasses GigaChat4's gated output projection"
 
     def _output_projection(
         self, core_attn_out: torch.Tensor, z: torch.Tensor
@@ -723,6 +734,10 @@ class GigaChat4Model(nn.Module, EagleModelMixin):
             ("fused_qkv_a_proj", "kv_a_proj_with_mqa", 1),
             ("wk_weights_proj", "wk", 0),
             ("wk_weights_proj", "weights_proj", 1),
+            ("in_proj_qkvz", "in_proj_qkv", (0, 1, 2)),
+            ("in_proj_qkvz", "in_proj_z", 3),
+            ("in_proj_ba", "in_proj_b", 0),
+            ("in_proj_ba", "in_proj_a", 1),
         )
         expert_mapping = self.get_expert_mapping()
         params = dict(self.named_parameters())
@@ -859,6 +874,8 @@ class GigaChat4ForCausalLM(
         "gate_up_proj": ["gate_proj", "up_proj"],
         "fused_qkv_a_proj": ["q_a_proj", "kv_a_proj_with_mqa"],
         "wk_weights_proj": ["wk", "weights_proj"],
+        "in_proj_qkvz": ["in_proj_qkv", "in_proj_z"],
+        "in_proj_ba": ["in_proj_b", "in_proj_a"],
     }
 
     def __init__(self, *, vllm_config: VllmConfig, prefix: str = "") -> None:
