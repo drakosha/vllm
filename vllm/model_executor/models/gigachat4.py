@@ -193,10 +193,14 @@ class GigaChat4GatedDeltaNetAttention(QwenGatedDeltaNetAttention):
         self.norm = GigaChat4GatedDeltaNorm(self.head_v_dim, norm_eps)
         self.gate_scale = config.linear_sigmoid_gate_scale
         self.output_mult = config.linear_attn_output_mult
-        # The fused spec-decode kernel applies Qwen's gated norm and skips
-        # _output_projection. The interleaved layout never enables it, the
-        # flat GGUF layout would.
-        self.enable_fused_gdn_spec_decode = False
+
+    def _aiter_fused_gdn_decode_unsupported_reason(
+        self, vllm_config: VllmConfig
+    ) -> str:
+        return "AITER fused decode bypasses GigaChat4's gated output projection"
+
+    def _fused_gdn_decode_unsupported_reason(self, vllm_config: VllmConfig) -> str:
+        return "fused CUDA decode bypasses GigaChat4's gated output projection"
 
     def _output_projection(
         self, core_attn_out: torch.Tensor, z: torch.Tensor
